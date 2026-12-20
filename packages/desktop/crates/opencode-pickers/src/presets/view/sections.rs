@@ -35,7 +35,7 @@ fn favorite(entry: &Entry<'_>) -> Option<usize> {
 struct RowRenderArgs<'a> {
     row: &'a Row<'a>,
     number: Option<usize>,
-    host: Option<&'a str>,
+    provider: Option<&'a str>,
     is_active: bool,
     is_cur: bool,
     highlight_q: &'a str,
@@ -100,7 +100,6 @@ fn list_section_inner(
             max_h,
         );
         let mut y = 4.0_f32;
-        let mut skipped: Option<(usize, usize)> = None;
         let flush_gap = |body: El, skipped: &mut Option<(usize, usize)>| -> El {
             if let Some((first, count)) = skipped.take() {
                 body.child(
@@ -113,62 +112,18 @@ fn list_section_inner(
                 body
             }
         };
-        for (idx, entry) in entry_list.iter().enumerate() {
-            match entry {
-                Entry::Row {
-                    row: r,
-                    number,
-                    host,
-                } => {
-                    let is_active = active.is_some_and(|a| a.id == r.id);
-                    let is_cur = same_preset(Some(&r.preset), current);
-                    let drag = if query.is_empty()
-                        && !r.is_catalog_row()
-                        && (idx > 0 && favorite(&entry_list[idx - 1]).is_some()
-                            || entry_list.get(idx + 1).and_then(favorite).is_some())
-                    {
-                        favorite(entry).map(|i| (i, pk.preset_menu.drag.placement(i)))
-                    } else {
-                        None
-                    };
-                    // Keep the pressed slot mounted while edge scrolling past it.
-                    if is_active
-                        || is_cur
-                        || matches!(drag, Some((_, Placement::Lifted(_))))
-                        || window.is_none_or(|w| w.contains(y, PRESET_ROW_H))
-                    {
-                        body = flush_gap(body, &mut skipped);
-                        let offered = if r.preset.speed.is_some() {
-                            pk.speeds_for(&r.model.key)
-                        } else {
-                            Vec::new()
-                        };
-                        let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
-                        body = body.child(render_row(RowRenderArgs {
-                            row: r,
-                            number: *number,
-                            host: host.as_deref(),
-                            is_active,
-                            is_cur,
-                            highlight_q,
-                            drag,
-                            offered: &offered,
-                            offer: offer.as_ref(),
-                        }));
-                    } else {
-                        match &mut skipped {
-                            Some((_, count)) => *count += 1,
-                            None => skipped = Some((idx, 1)),
-                        }
-                    }
-                    y += PRESET_ROW_H;
-                }
-                Entry::Heading { label } => {
-                    body = flush_gap(body, &mut skipped);
-                    let h = heading_height(idx);
-                    body = body.child(
+        let sections = entry_list.chunk_by(|_, next| matches!(next, Entry::Row { .. }));
+        for (index, section) in sections.enumerate() {
+            match section {
+                [Entry::Heading { label }, rows @ ..] => {
+                    let h = heading_height(index);
+                    // The section bounds push the pinned heading out as the next one arrives.
+                    // Keep the scroll anchor on the section's unpinned origin when starring.
+                    let mut group = col().key(heading_key(label)).w_full().child(
                         row()
-                            .key(heading_key(label))
+                            .key("heading")
+                            .sticky_top(0.0)
+                            .fill(p.layer1)
                             .w_full()
                             .h(h)
                             .px(8.0)
@@ -178,15 +133,65 @@ fn list_section_inner(
                                 text(label.clone())
                                     .font(HEADING)
                                     .color(p.muted)
+                                    .help_when_truncated(label)
+                                    .help_above()
                                     .truncate_fade()
                                     .shrink()
                                     .min_w(0.0),
                             ),
                     );
                     y += h;
+                    let mut skipped = None;
+                    for (idx, entry) in rows.iter().enumerate() {
+                        let Entry::Row { row: r, number } = entry else { continue };
+                        let is_active = active.is_some_and(|a| a.id == r.id);
+                        let is_cur = same_preset(Some(&r.preset), current);
+                        let drag = if query.is_empty()
+                            && !r.is_catalog_row()
+                            && (idx > 0 && favorite(&rows[idx - 1]).is_some()
+                                || rows.get(idx + 1).and_then(favorite).is_some())
+                        {
+                            favorite(entry).map(|i| (i, pk.preset_menu.drag.placement(i)))
+                        } else {
+                            None
+                        };
+                        // Keep the pressed slot mounted while edge scrolling past it.
+                        if is_active
+                            || is_cur
+                            || matches!(drag, Some((_, Placement::Lifted(_))))
+                            || window.is_none_or(|w| w.contains(y, PRESET_ROW_H))
+                        {
+                            group = flush_gap(group, &mut skipped);
+                            let offered = if r.preset.speed.is_some() {
+                                pk.speeds_for(&r.model.key)
+                            } else {
+                                Vec::new()
+                            };
+                            let provider = super::provider_name(pk, r.model);
+                            let grouped = r.is_catalog_row() || !query.is_empty();
+                            let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
+                            group = group.child(render_row(RowRenderArgs {
+                                row: r,
+                                provider: (!grouped || provider != label.as_str()).then_some(provider),
+                                number: *number,
+                                is_active,
+                                is_cur,
+                                highlight_q,
+                                drag,
+                                offered: &offered,
+                                offer: offer.as_ref(),
+                            }));
+                        } else {
+                            match &mut skipped {
+                                Some((_, count)) => *count += 1,
+                                None => skipped = Some((idx, 1)),
+                            }
+                        }
+                        y += PRESET_ROW_H;
+                    }
+                    body = body.child(flush_gap(group, &mut skipped));
                 }
-                Entry::Found { speed, count } => {
-                    body = flush_gap(body, &mut skipped);
+                [Entry::Found { speed, count }] => {
                     let bolts = match speed.as_str() {
                         "flex" | "standby" => 0,
                         "ultrafast" => 2,
@@ -210,8 +215,7 @@ fn list_section_inner(
                     ));
                     y += PRESET_BANNER_EST_H;
                 }
-                Entry::Offered { free, count } => {
-                    body = flush_gap(body, &mut skipped);
+                [Entry::Offered { free, count }] => {
                     let msg = if *count > 0 {
                         if *free {
                             opencode_i18n::plural!("model.presets.offers.free", *count)
@@ -229,9 +233,9 @@ fn list_section_inner(
                     ));
                     y += PRESET_BANNER_EST_H;
                 }
+                _ => unreachable!("preset rows always follow a heading"),
             }
         }
-        body = flush_gap(body, &mut skipped);
         window.is_some()
     };
 
@@ -271,8 +275,8 @@ pub(super) fn list_section<S: PickerHost>(
                 p,
                 pk,
                 a.row,
+                a.provider,
                 a.number.filter(|_| numbers),
-                a.host,
                 a.is_active,
                 a.is_cur,
                 a.highlight_q,

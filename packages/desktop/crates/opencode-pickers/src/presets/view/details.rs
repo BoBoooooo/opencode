@@ -7,11 +7,10 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{Align, El, Icon, Side, Spring, TextStyle, Transition, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{ROW_TEXT, maker_icon};
+use super::{ROW_TEXT, maker_icon, provider_name};
 use crate::Pickers;
 use crate::presets::actions::ops::{self as preset_ops, PresetOps};
-use crate::presets::provider_display_name;
-use crate::presets::state::{Entry, integration_of};
+use crate::presets::state::Entry;
 
 const W: f32 = 200.0;
 /// From the row's end to the card: the list's 7 pt inset, then the 6 pt the menu keeps from its
@@ -51,7 +50,7 @@ pub(super) fn card(s: &dyn PresetOps, p: &Pal, win_w: f32) -> Option<El> {
 }
 
 fn face(p: &Pal, pk: &Pickers, model: &Model) -> El {
-    let provider = provider_display_name(&model.group, integration_of(pk, model));
+    let provider = provider_name(pk, model).to_owned();
     let context = pk
         .catalog
         .limits

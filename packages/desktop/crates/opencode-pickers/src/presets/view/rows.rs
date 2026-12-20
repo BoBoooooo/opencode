@@ -27,7 +27,7 @@ const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnu
 struct PresetRowData<'a> {
     r: &'a Row<'a>,
     number: Option<usize>,
-    host: Option<&'a str>,
+    provider: Option<&'a str>,
     is_active: bool,
     is_cur: bool,
     drag: Option<(usize, Placement)>,
@@ -66,7 +66,7 @@ fn preset_row_hash(
     (
         &d.r.preset,
         d.number,
-        d.host,
+        d.provider,
         opencode_ui::style::hover_none(),
         d.is_active,
         d.is_cur,
@@ -132,17 +132,16 @@ fn preset_row_inner(
     if let Some(sp) = d.r.preset.speed.as_deref() {
         name_group = name_group.child(speed_mark(p, sp, d.offered));
     }
-    if let Some(host) = d.host {
-        // Keep short providers at their natural width so the discount follows immediately.
-        // When space runs out, fade the provider (including its separator) before the name.
+    // When space runs out, fade the provider (including its separator) before the name.
+    if let Some(provider) = d.provider {
         name_group = name_group.child(
-            text(format!("·  {host}"))
+            text(format!("·  {}", provider))
                 .key("preset-host")
                 .font(ROW_TEXT)
                 .color(p.faint)
                 .truncate_fade()
                 .shrink_by(1000.0)
-                .help_when_truncated(host)
+                .help_when_truncated(provider)
                 .help_above(),
         );
     }
@@ -263,8 +262,8 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     p: &Pal,
     pk: &Pickers,
     r: &Row<'_>,
+    provider: Option<&str>,
     number: Option<usize>,
-    host: Option<&str>,
     is_active: bool,
     is_cur: bool,
     query: &str,
@@ -275,7 +274,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     let data = PresetRowData {
         r,
         number,
-        host,
+        provider,
         is_active,
         is_cur,
         drag,
