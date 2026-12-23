@@ -514,6 +514,10 @@ pub trait TimelineHost: Sized + 'static {
     fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
     fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
+    /// Whether the settled assistant reply `id` can be quoted into `session`'s composer.
+    fn can_quote_reply(&self, _session: &str, _id: &str) -> bool { false }
+    /// Adds the settled assistant reply `id` to `session`'s composer as a quote card.
+    fn quote_reply(&mut self, _session: &str, _id: &str, _tx: &mut Tx) {}
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.

@@ -698,6 +698,12 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         rewind::user_actions_version(self, session, id)
     }
+    fn can_quote_reply(&self, session: &str, id: &str) -> bool {
+        crate::quote::can_quote_reply(self, session, id)
+    }
+    fn quote_reply(&mut self, session: &str, id: &str, tx: &mut rune::Tx) {
+        crate::quote::quote_reply(self, session, id, tx);
+    }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
         send_failed::footer(self, p, id)

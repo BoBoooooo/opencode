@@ -37,6 +37,7 @@ pub mod editor {
 
 use opencode_feature_annotations::quote::{FollowUp, Quotes, SendResult};
 use opencode_kit::client::Server;
+use opencode_kit::model::Message;
 use rune::{SelectionChange, TextMark, Tx};
 use rune_knobs::Knobs;
 use serde_json::Value;
@@ -58,6 +59,44 @@ pub fn quote_selected(s: &mut App, selected: &str, tx: &mut Tx) { split::quote_s
 pub fn quote_selected_from(s: &mut App, selected: &str, src: Value, comment: bool, anchor: Option<comment::Anchor>, tx: &mut Tx) {
     split::quote_selected_from(s, selected, src, comment, anchor, tx);
 }
+pub(crate) fn can_quote_message(s: &App, session: &str, text: &str) -> bool {
+    matches!(&*s.route, Route::Session { id, .. } if id.as_str() == session) && can_quote(s, text)
+}
+
+pub(crate) fn quote_message(s: &mut App, session: &str, text: &str, tx: &mut Tx) {
+    if matches!(&*s.route, Route::Session { id, .. } if id.as_str() == session) {
+        quote_selected(s, text, tx);
+    }
+}
+
+pub(crate) fn reply_text(s: &App, session: &str, id: &str) -> Option<String> {
+    let t = s.transcripts.get(session)?;
+    t.messages.iter().find_map(|m| match m {
+        Message::Assistant(a) if a.id == id => {
+            let texts: Vec<String> = a
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    opencode_kit::model::Part::Text { text } if !text.is_blank() => Some(text.with_str(|v| v.trim().to_owned())),
+                    _ => None,
+                })
+                .collect();
+            Some(texts.join("\n\n"))
+        }
+        _ => None,
+    })
+}
+
+pub(crate) fn can_quote_reply(s: &App, session: &str, id: &str) -> bool {
+    reply_text(s, session, id).is_some_and(|text| can_quote_message(s, session, &text))
+}
+
+pub(crate) fn quote_reply(s: &mut App, session: &str, id: &str, tx: &mut Tx) {
+    if let Some(text) = reply_text(s, session, id) {
+        quote_message(s, session, &text, tx);
+    }
+}
+
 pub fn selected_in(s: &App, message: &str) -> Option<String> { split::selected_in(s, message) }
 pub fn selection_changed(s: &mut App, change: &SelectionChange, tx: &mut Tx) { split::selection_changed(s, change, tx); }
 pub fn send_result(s: &mut App, id: &str, result: SendResult) { split::send_result(s, id, result); }

@@ -207,6 +207,8 @@ impl RewindHost for App {
     fn queue_pending(&mut self, session: &str, message_id: &str, tx: &mut Tx) { App::queue_pending(self, session, message_id, tx); }
     fn withdraw_pending(&mut self, session: &str, message_id: &str, tx: &mut Tx) { App::withdraw(self, session, message_id, tx); }
     fn fork_from_message(&mut self, session: &str, message_id: &str, tx: &mut Tx) { let _started = App::fork_from(self, session, message_id, tx); }
+    fn can_quote_message(&self, session: &str, text: &str) -> bool { crate::quote::can_quote_message(self, session, text) }
+    fn quote_message(&mut self, session: &str, text: &str, tx: &mut Tx) { crate::quote::quote_message(self, session, text, tx); }
 }
 
 impl App {
@@ -648,13 +650,14 @@ fn unloaded_user_actions(s: &App, p: &Pal, session: &str, id: &str) -> Option<El
         labeled.child(icon(glyph, 14.0).color(p.icon_muted))
             .on_press(move |app: &mut App, tx: &mut Tx| run_message_item(app, &sid, &mid, item, tx))
     };
+    let quote = button("quote", opencode_i18n::t!("rune.message.quote"), &opencode_ui::style::OUTLINE_QUOTE, "quote");
     let fork = button("fork", opencode_i18n::t!("ui.message.forkMessage"), &ic::FORK, "fork");
     let revert = if latest {
         button("revert", opencode_i18n::t!("ui.message.undoMessage"), &ic::OUTLINE_UNDO, "revert")
     } else {
         button("revert", opencode_i18n::t!("ui.message.revertMessage"), &ic::RESET, "revert")
     };
-    Some(row().key(format!("user-menu-{id}")).gap(4.0).center_y().child(fork).child(revert))
+    Some(row().key(format!("user-menu-{id}")).gap(4.0).center_y().child(quote).child(fork).child(revert))
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -698,7 +701,11 @@ fn unloaded_message_items(s: &App, session: &str, mid: &str, mut menu: Menu) -> 
     let now_ms = *s.now_ms;
     if let Some(reply) = reply_body(s, session, mid) {
         if let Some(when) = session_view::timeline::sent_label(mid, now_ms) { menu = menu.group(when).separator(); }
-        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())));
+        let can_quote = !reply.trim().is_empty() && crate::quote::can_quote_message(s, session, &reply);
+        return Some(
+            menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty()))
+                .item(Item::new("quote", opencode_i18n::t!("rune.message.quote")).icon(&opencode_ui::style::OUTLINE_QUOTE).enabled(can_quote)),
+        );
     }
     let delivered = message_body(s, session, mid);
     let pending = delivered.is_none();
@@ -707,7 +714,10 @@ fn unloaded_message_items(s: &App, session: &str, mid: &str, mut menu: Menu) -> 
     let when = if pending { opencode_i18n::t!("ui.message.pending").to_owned() } else { session_view::timeline::sent_label(mid, now_ms).unwrap_or_default() };
     if !when.is_empty() { menu = menu.group(when).separator(); }
     if root && pending { menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST)); }
-    menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()));
+    let can_quote = !body.trim().is_empty() && crate::quote::can_quote_message(s, session, &body);
+    menu = menu
+        .item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()))
+        .item(Item::new("quote", opencode_i18n::t!("rune.message.quote")).icon(&opencode_ui::style::OUTLINE_QUOTE).enabled(can_quote));
     if !root { return Some(menu); }
     if pending { return Some(menu.separator().item(Item::new("delete", opencode_i18n::t!("ui.message.deletePending")).icon(&ic::OUTLINE_TRASH).danger(true))); }
     menu = menu.item(Item::new("fork", opencode_i18n::t!("ui.message.forkMessage")).icon(&ic::FORK));
@@ -731,6 +741,11 @@ fn unloaded_run_message_item(s: &mut App, sid: &str, mid: &str, id: &str, tx: &m
             split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned() }, Some(guard), tx);
         }
         "delete" => App::withdraw(s, sid, mid, tx),
+        "quote" => {
+            if let Some(body) = reply_body(s, sid, mid).or_else(|| message_body(s, sid, mid)).or_else(|| pending_body(s, sid, mid)) {
+                crate::quote::quote_message(s, sid, &body, tx);
+            }
+        }
         _ => {}
     }
 }

@@ -12,6 +12,9 @@
 
 pub mod machine;
 pub mod limit_recall;
+mod bodies;
+
+use bodies::{message_body, pending_body, reply_body};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -153,6 +156,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn queue_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn withdraw_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn fork_from_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+    fn can_quote_message(&self, _session: &str, _text: &str) -> bool { false }
+    fn quote_message(&mut self, _session: &str, _text: &str, _tx: &mut Tx) {}
 }
 
 fn on_server<R>(host: &mut dyn RewindHost, server: &str, f: impl FnOnce(&mut dyn RewindHost) -> R) -> Option<R> {
@@ -552,13 +557,14 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
             b.on_press(move |s: &mut H, tx: &mut Tx| run_message_item(s, &sid, &mid, item, tx))
         }
     };
+    let quote = button("quote", opencode_i18n::t!("rune.message.quote"), &opencode_ui::style::OUTLINE_QUOTE, "quote");
     let fork = button("fork", opencode_i18n::t!("ui.message.forkMessage"), &ic::FORK, "fork");
     let revert = if latest {
         button("revert", opencode_i18n::t!("ui.message.undoMessage"), &ic::OUTLINE_UNDO, "revert")
     } else {
         button("revert", opencode_i18n::t!("ui.message.revertMessage"), &ic::RESET, "revert")
     };
-    Some(rune::row().key(menu_key(id)).gap(4.0).center_y().child(fork).child(revert))
+    Some(rune::row().key(menu_key(id)).gap(4.0).center_y().child(quote).child(fork).child(revert))
 }
 
 /// What [`user_actions`] shows for prompt `id`, for its row's memo key.
@@ -630,17 +636,21 @@ fn message_menu(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Menu>
 }
 
 /// Message `mid`'s items after `menu`'s, as Desktop builds them (`message-content.tsx:440-498`):
-/// when it was sent (or Pending), then Move to queue on a steer, Copy message, Fork from here
-/// on a delivered message, and last, after a rule, Delete on a steer or Undo (the newest prompt)
-/// or Revert to here where the session can rewind. A subagent's session can't fork or rewind. A
-/// reply has when it was written and Copy message.
+/// when it was sent (or Pending), then Move to queue on a steer, Copy message, Quote message,
+/// Fork from here on a delivered message, and last, after a rule, Delete on a steer or Undo
+/// (the newest prompt) or Revert to here where the session can rewind. A subagent's session
+/// can't fork or rewind. A reply has when it was written, Copy message, and Quote message.
 pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: Menu) -> Option<Menu> {
     let now_ms = host.now_ms();
     if let Some(reply) = reply_body(host, session, mid) {
         if let Some(when) = sent_label(mid, now_ms) {
             menu = menu.group(when).separator();
         }
-        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())));
+        let can_quote = !reply.trim().is_empty() && host.can_quote_message(session, &reply);
+        return Some(
+            menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty()))
+                .item(Item::new("quote", opencode_i18n::t!("rune.message.quote")).icon(&opencode_ui::style::OUTLINE_QUOTE).enabled(can_quote)),
+        );
     }
     let delivered = message_body(host, session, mid);
     let pending = delivered.is_none();
@@ -654,7 +664,10 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
     if root && pending {
         menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST).enabled(!busy));
     }
-    menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()));
+    let can_quote = !body.trim().is_empty() && host.can_quote_message(session, &body);
+    menu = menu
+        .item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()))
+        .item(Item::new("quote", opencode_i18n::t!("rune.message.quote")).icon(&opencode_ui::style::OUTLINE_QUOTE).enabled(can_quote));
     if !root {
         // Official `timeline-actions.ts:36-45`: child sessions omit fork, revert, and pending actions.
         return Some(menu);
@@ -689,42 +702,13 @@ pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &st
             rewind_to(host, sid, mid, tx);
         }
         "delete" => host.withdraw_pending(sid, mid, tx),
+        "quote" => {
+            if let Some(body) = reply_body(host, sid, mid).or_else(|| message_body(host, sid, mid)).or_else(|| pending_body(host, sid, mid)) {
+                host.quote_message(sid, &body, tx);
+            }
+        }
         _ => {}
     }
-}
-
-/// A reply's words: its text parts, a blank line apart.
-fn reply_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<String> {
-    let t = host.transcript(session)?;
-    t.messages.iter().find_map(|m| match m {
-        Message::Assistant(a) if a.id == mid => {
-            let texts: Vec<String> = a
-                .parts
-                .iter()
-                .filter_map(|p| match p {
-                    model::Part::Text { text } if !text.is_blank() => Some(text.with_str(|s| s.trim().to_owned())),
-                    _ => None,
-                })
-                .collect();
-            Some(texts.join("\n\n"))
-        }
-        _ => None,
-    })
-}
-
-/// An undelivered steer's words.
-fn pending_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<String> {
-    host.inbox(session)?.items.iter().find(|i| i.id == mid).map(|i| i.text.clone())
-}
-
-fn message_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<String> {
-    let revert = host.session(session).and_then(SessionInfo::revert);
-    let t = host.transcript(session)?;
-    let shown = t.visible_len(revert);
-    t.messages[..shown].iter().find_map(|m| match m {
-        Message::User { id, text } if id == mid => Some(text.as_cow().into_owned()),
-        _ => None,
-    })
 }
 
 fn restore_pills(

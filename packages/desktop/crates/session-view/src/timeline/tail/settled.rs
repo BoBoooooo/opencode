@@ -2,7 +2,7 @@
 
 use opencode_kit::model::{Message, Part, Transcript};
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, icon, row, text};
 
 use super::super::parts::{META, reply_meta, settled_hover, sources_of};
 use super::{render_turn_media, turn_footer_info};
@@ -30,9 +30,11 @@ pub(super) fn footer<S: TimelineHost>(
     if let Some(i) = reply {
         let chip = sources.filter(|_| shown || leaving).map(|c| crate::sources_chip::chip(s, p, c));
         let turn = s.assistive().then(|| super::super::turn_of::message_turn(t, i));
-        let button = copy_button(s, p, &t.session, t.messages[i].id(), shown, turn);
+        let id = t.messages[i].id();
+        let button = copy_button(s, p, &t.session, id, shown, turn);
+        let quote = s.can_quote_reply(&t.session, id).then(|| quote_button::<S>(p, &t.session, id, shown, turn));
         let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
-        let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
+        let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin)).children(quote);
         if shown || leaving {
             let meta = reply_meta(s, t, i);
             if !meta.is_empty() { content = content.child(meta_row(p, meta)); }
@@ -108,6 +110,22 @@ pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &s
     } else {
         let glyph = with_prefixed_key("copy-", id, |key| crate::copied::glyph(s, key, COPY_GLYPH, p.icon_muted));
         button.child(glyph).inert().a11y_hidden()
+    }
+}
+
+/// The 20 pt Quote icon button beside Copy: adds the reply to the composer as a quote card.
+pub(super) fn quote_button<S: TimelineHost>(p: &Pal, session: &str, id: &str, enabled: bool, turn: Option<usize>) -> El {
+    let label = opencode_i18n::t!("rune.message.quote");
+    let button = row().key("quote").role("button").size(COPY, COPY).center().radius(4.0);
+    let glyph = icon(&crate::user_parts::OUTLINE_QUOTE, COPY_GLYPH).color(p.icon_muted);
+    if enabled {
+        let labeled = match turn { Some(n) => button.label(format!("{label} ({n})")), None => button.label_static(label) };
+        let (sid, mid) = (session.to_owned(), id.to_owned());
+        labeled.help(label).help_above().focus_inset(p).hover(p.hover).press(p.pressed)
+            .child(glyph)
+            .on_press(move |s: &mut S, tx: &mut Tx| s.quote_reply(&sid, &mid, tx))
+    } else {
+        button.label_static(label).child(glyph).inert().a11y_hidden()
     }
 }
 
